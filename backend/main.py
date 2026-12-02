@@ -1,9 +1,10 @@
 
+import os
 import sqlite3
 import sys
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,13 +12,18 @@ from pydantic import BaseModel, Field
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(__file__).resolve().parent / "db.sqlite3"
+
+DB_PATH = Path(os.getenv(
+    "DB_PATH",
+    str(Path(__file__).resolve().parent / "db.sqlite3")
+))
+
 DATA_DIR = PROJECT_ROOT / "data" / "raw"
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ml.main import CourseRecommender
+from ml.main import CourseRecommender, SVDCollaborative
 
 
 app = FastAPI(title="EduMath API")
@@ -41,17 +47,132 @@ class Interaction(BaseModel):
     weight: float = Field(gt=0, le=1)
 
 
-# Загружаем модель один раз
+# Контентная модель загружается один раз
 @lru_cache(maxsize=1)
 def get_recommender():
     return CourseRecommender(
         data_dir=DATA_DIR,
-        interactions={}
+        interactions={},
+        cf_weight=0.0
     )
 
 
-# Защита общей модели при одновременных запросах
-recommendation_lock = Lock()
+# Получаем историю конкретного пользователя
+def get_user_history(user_id):
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT course_id, weight FROM interactions WHERE user_id = ?",
+            (user_id,)
+        ).fetchall()
+
+    return [
+        (int(course_id), float(weight))
+        for course_id, weight in rows
+    ]
+
+
+# Получаем взаимодействия всех пользователей для SVD
+def get_all_interactions():
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute("""
+            SELECT i.user_id, i.course_id, i.weight
+            FROM interactions i
+            JOIN courses c ON i.course_id = c.course_id
+            ORDER BY i.user_id, i.course_id
+        """).fetchall()
+
+    interactions = {}
+
+    for user_id, course_id, weight in rows:
+        interactions.setdefault(int(user_id), []).append(
+            (int(course_id), float(weight))
+        )
+
+    return interactions
+
+
+# Проверяем наличие данных для коллаборативной модели
+def check_collaborative_data(user_id, interactions):
+    if len(interactions) < 2:
+        raise HTTPException(
+            status_code=409,
+            detail="Недостаточно пользователей для SVD"
+        )
+
+    if user_id not in interactions:
+        raise HTTPException(
+            status_code=409,
+            detail="У пользователя пока нет истории взаимодействий"
+        )
+
+    seen = {
+        course_id
+        for course_id, _ in interactions[user_id]
+    }
+
+    other_courses = {
+        course_id
+        for other_user, history in interactions.items()
+        if other_user != user_id
+        for course_id, _ in history
+    }
+
+    if not seen.intersection(other_courses):
+        raise HTTPException(
+            status_code=409,
+            detail="Недостаточно общих взаимодействий для SVD"
+        )
+
+    if not other_courses.difference(seen):
+        raise HTTPException(
+            status_code=409,
+            detail="Недостаточно новых курсов для SVD"
+        )
+
+
+# Получение рекомендаций существующей SVD-модели
+def get_svd_recommendations(user_id, interactions):
+    model = SVDCollaborative(n_components=20)
+    model.fit(interactions)
+
+    scores = model.score(user_id)
+
+    seen = {
+        course_id
+        for course_id, _ in interactions[user_id]
+    }
+
+    candidates = [
+        (course_id, score)
+        for course_id, score in scores.items()
+        if course_id not in seen
+    ]
+
+    candidates.sort(key=lambda item: (-item[1], item[0]))
+
+    if not candidates:
+        return []
+
+    min_score = min(score for _, score in candidates)
+    max_score = max(score for _, score in candidates)
+
+    result = []
+
+    for course_id, score in candidates[:10]:
+        if max_score - min_score > 1e-9:
+            normalized = (
+                (score - min_score) /
+                (max_score - min_score)
+            )
+        else:
+            normalized = 0.0
+
+        result.append({
+            "course_id": int(course_id),
+            "score": round(float(normalized), 4)
+        })
+
+    return result
 
 
 @app.get("/courses")
@@ -80,37 +201,64 @@ def get_courses(search: str | None = None, category: str | None = None):
 
 
 @app.get("/recommendations")
-def get_recommendations(user_id: int):
-    # Получаем историю пользователя из SQLite
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute(
-            "SELECT course_id, weight FROM interactions WHERE user_id = ?",
-            (user_id,)
-        ).fetchall()
+def get_recommendations(
+    user_id: int,
+    algorithm: Literal["content", "svd", "hybrid"] = "content"
+):
+    history = get_user_history(user_id)
 
-    history = [
-        (int(course_id), float(weight))
-        for course_id, weight in rows
-    ]
-
-    # Передаём историю ML-модели
-    with recommendation_lock:
+    # Контентный алгоритм
+    if algorithm == "content":
         recommender = get_recommender()
-        recommender.interactions = {user_id: history}
 
         ml_results = recommender.recommend(
             user_id=user_id,
-            top_k=10
+            top_k=10,
+            history=history
         )
+
+    else:
+        interactions = get_all_interactions()
+
+        check_collaborative_data(
+            user_id,
+            interactions
+        )
+
+        # Коллаборативный алгоритм SVD
+        if algorithm == "svd":
+            ml_results = get_svd_recommendations(
+                user_id,
+                interactions
+            )
+
+        # Гибридный алгоритм
+        else:
+            recommender = CourseRecommender(
+                data_dir=DATA_DIR,
+                interactions=interactions,
+                cf_weight=0.4
+            )
+
+            ml_results = recommender.recommend(
+                user_id=user_id,
+                top_k=10,
+                history=interactions[user_id]
+            )
 
     if not ml_results:
         return []
 
-    course_ids = [item["course_id"] for item in ml_results]
+    course_ids = [
+        item["course_id"]
+        for item in ml_results
+    ]
+
     placeholders = ", ".join("?" for _ in course_ids)
 
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
+
         rows = conn.execute(
             f"SELECT course_id, title, category FROM courses "
             f"WHERE course_id IN ({placeholders})",
