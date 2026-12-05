@@ -1,6 +1,6 @@
 from pathlib import Path
 import pandas as pd
-from collections import Counter
+import ast
 
 # Пути к файлам
 DATA_DIR = Path(__file__).resolve().parents[1]
@@ -33,7 +33,7 @@ def get_direction_titles(directions):
     if pd.isna(directions):
         return []
 
-    direction_ids = eval(directions)
+    direction_ids = ast.literal_eval(directions)
 
     return [
         direction_map[direction_id]
@@ -49,28 +49,12 @@ print("\nПримеры обработанных направлений:")
 print(courses[["title", "directions"]].head())
 
 
-# Подсчитываем, как часто встречается каждое направление
-direction_counts = Counter(
-    direction
-    for directions in courses["directions"]
-    for direction in directions
-)
-
-# Проверяем 10 самых популярных направлений
-print("\nТоп-10 направлений:")
-for direction, count in direction_counts.most_common(10):
-    print(f"{direction}: {count}")
-
-
 # Выбираем основную категорию для каждого курса
 def get_main_category(directions):
     if not directions:
         return None
 
-    return max(
-        directions,
-        key=lambda direction: direction_counts[direction]
-    )
+    return directions[0]
 
 
 courses["category"] = courses["directions"].apply(get_main_category)
@@ -89,7 +73,12 @@ processed_courses = courses[
         "about",
         "university",
         "language",
-        "directions"
+        "directions",
+        "competence",
+        "result_abilities",
+        "result_skills",
+        "intro",
+        "certificate"
     ]
 ].copy()
 
