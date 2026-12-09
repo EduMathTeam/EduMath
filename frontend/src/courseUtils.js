@@ -68,3 +68,12 @@ export function visiblePages(current, total) {
     .filter((value) => value >= 1 && value <= total)
     .sort((a, b) => a - b);
 }
+
+
+// Сравниваем только идентификаторы курсов: оценки разных ML-моделей могут
+// иметь разные шкалы и напрямую не сопоставимы.
+export function commonCourseCount(first, second) {
+  const firstIds = new Set((first || []).map(item => String(item.course_id)));
+  return new Set((second || []).filter(item => firstIds.has(String(item.course_id)))
+    .map(item => String(item.course_id))).size;
+}

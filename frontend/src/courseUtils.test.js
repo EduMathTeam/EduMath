@@ -30,3 +30,11 @@ test('paginates and formats descriptions', () => {
   assert.equal(pageCount(1189), 100);
   assert.equal(courseText('Часть 1||Часть 2 &nbsp;'), 'Часть 1\n\nЧасть 2');
 });
+
+import { commonCourseCount } from './courseUtils.js';
+
+test('counts common recommendations by course ID, not by model score', () => {
+  assert.equal(commonCourseCount([{ course_id: 1 }, { course_id: 2 }], [{ course_id: '2' }, { course_id: 7 }]), 1);
+  assert.equal(commonCourseCount([], [{ course_id: 1 }]), 0);
+  assert.equal(commonCourseCount([{ course_id: 1 }], [{ course_id: 1 }, { course_id: 1 }]), 1);
+});
