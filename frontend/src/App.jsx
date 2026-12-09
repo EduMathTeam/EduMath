@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { apiBase, getCourses, getRecommendations, saveInteraction } from './api.js';
+import { ALGORITHMS, apiBase, getCourses, getRecommendations, saveInteraction } from './api.js';
 import {
   ALL, PAGE_SIZE, categoryOf, courseText, filterCourses,
-  hydrateRecommendations, pageCount, parseRoute, uniqueValues, visiblePages,
+  commonCourseCount, hydrateRecommendations, pageCount, parseRoute, uniqueValues, visiblePages,
 } from './courseUtils.js';
 
 const themes = ['violet', 'blue', 'peach', 'mint', 'pink', 'amber'];
@@ -96,6 +96,11 @@ export default function App() {
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
   const [coursesError, setCoursesError] = useState('');
   const [recommendationsError, setRecommendationsError] = useState('');
+  const [recommendationsErrorStatus, setRecommendationsErrorStatus] = useState(null);
+  const [algorithm, setAlgorithm] = useState('content');
+  const [showComparison, setShowComparison] = useState(false);
+  const [comparisonLoading, setComparisonLoading] = useState(false);
+  const [comparisonData, setComparisonData] = useState(null);
   const [userIdInput, setUserIdInput] = useState('1');
   const [activeUserId, setActiveUserId] = useState(1);
   const [userError, setUserError] = useState('');
@@ -142,12 +147,40 @@ export default function App() {
     const controller = new AbortController();
     setRecommendationsLoading(true);
     setRecommendationsError('');
-    getRecommendations(activeUserId, controller.signal)
+    setRecommendationsErrorStatus(null);
+    getRecommendations(activeUserId, controller.signal, algorithm)
       .then(setRecommendations)
-      .catch(error => { if (error.name !== 'AbortError') setRecommendationsError(error.message); })
+      .catch(error => {
+        if (error.name !== 'AbortError') {
+          setRecommendationsError(error.message);
+          setRecommendationsErrorStatus(error.status || null);
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setRecommendationsLoading(false); });
     return () => controller.abort();
-  }, [route.page, activeUserId, recommendVersion]);
+  }, [route.page, activeUserId, algorithm, recommendVersion]);
+
+  // Сравнение запускается только по желанию пользователя и использует живой API.
+  useEffect(() => {
+    if (route.page !== 'recommendations' || !showComparison) return;
+    const controller = new AbortController();
+    setComparisonLoading(true);
+    setComparisonData(null);
+
+    Promise.all(ALGORITHMS.map(async option => {
+      try {
+        const items = await getRecommendations(activeUserId, controller.signal, option.id);
+        return [option.id, { state: 'ready', items }];
+      } catch (error) {
+        return [option.id, { state: 'error', status: error.status, message: error.message }];
+      }
+    })).then(entries => {
+      if (!controller.signal.aborted) setComparisonData(Object.fromEntries(entries));
+    }).finally(() => {
+      if (!controller.signal.aborted) setComparisonLoading(false);
+    });
+    return () => controller.abort();
+  }, [route.page, showComparison, activeUserId, recommendVersion]);
 
   const categories = useMemo(() => uniqueValues(courses, 'category'), [courses]);
   const universities = useMemo(() => uniqueValues(courses, 'university'), [courses]);
@@ -191,8 +224,8 @@ export default function App() {
     <aside className="sidebar">
       <button className="brand" onClick={() => navigate('catalog')} aria-label="EduMath — каталог"><span className="brand-symbol">✳</span><span>Edu<span className="brand-accent">Math</span></span></button>
       <p className="side-label">ПЛАТФОРМА</p>
-      <button className={`nav-link ${isCatalog ? 'active' : ''}`} onClick={() => navigate('catalog')}><Icon name="grid"/> Каталог курсов</button>
-      <button className={`nav-link ${isRec ? 'active' : ''}`} onClick={() => navigate('recommendations')}><Icon name="sparkles"/> Рекомендации</button>
+      <button className={`nav-link ${isCatalog ? 'active' : ''}`} aria-current={isCatalog ? 'page' : undefined} onClick={() => navigate('catalog')}><Icon name="grid"/> <span>Каталог курсов</span></button>
+      <button className={`nav-link ${isRec ? 'active' : ''}`} aria-current={isRec ? 'page' : undefined} onClick={() => navigate('recommendations')}><Icon name="sparkles"/> <span>Рекомендации</span></button>
       <div className="sidebar-footer"><div className="side-avatar">E</div><div><strong>EduMath</strong><small>Учебная платформа</small></div></div>
     </aside>
     <main className="main">
@@ -206,15 +239,22 @@ export default function App() {
         </>}
 
         {isRec && <>
-          <section className="rec-hero"><div className="rec-icon"><Icon name="sparkles" size={26}/></div><span className="eyebrow dark">ПЕРСОНАЛЬНАЯ ПОДБОРКА</span><h1>Рекомендации для тебя</h1><p>Выборка формируется ML-моделью с учётом интересов пользователя. Отмеченные курсы исключаются из следующей подборки.</p><form className="user-control" onSubmit={applyUser}><label htmlFor="userId">ID пользователя</label><input id="userId" type="number" min="1" step="1" value={userIdInput} onChange={e => setUserIdInput(e.target.value)}/><button type="submit" className="violet-button">Применить</button><button type="button" className="outline-button" onClick={() => setRecommendVersion(x => x + 1)}><Icon name="refresh" size={16}/> Обновить</button></form>{userError && <p className="form-error" role="alert">{userError}</p>}<p className="user-hint">Текущий профиль: #{activeUserId}. Это учебные профили без регистрации.</p></section>
-          <div className="section-heading"><div><span className="eyebrow dark">ПОДОБРАНО АЛГОРИТМОМ</span><h2>Твоя подборка</h2><p>Открой курс и отметь интерес, чтобы повлиять на следующие рекомендации.</p></div><span className="count-pill">{recommendationsFull.length} курсов</span></div>
+          <section className="rec-hero"><div className="rec-icon"><Icon name="sparkles" size={26}/></div><span className="eyebrow dark">ПЕРСОНАЛЬНАЯ ПОДБОРКА</span><h1>Рекомендации для тебя</h1><p>Выборка формируется ML-моделью с учётом интересов пользователя. Отмеченные курсы исключаются из следующей подборки.</p><form className="user-control" onSubmit={applyUser}><label htmlFor="userId">ID пользователя</label><input id="userId" type="number" min="1" step="1" value={userIdInput} onChange={e => setUserIdInput(e.target.value)}/><button type="submit" className="violet-button">Применить</button><button type="button" className="outline-button" onClick={() => setRecommendVersion(x => x + 1)}><Icon name="refresh" size={16}/> Обновить</button></form>{userError && <p className="form-error" role="alert">{userError}</p>}<p className="user-hint">Текущий профиль: #{activeUserId}. Это учебные профили без регистрации.</p>
+          <div className="algorithm-picker"><strong>Способ подбора</strong><div className="algorithm-buttons" role="group" aria-label="Выбрать алгоритм рекомендаций">{ALGORITHMS.map(option => <button key={option.id} type="button" className={`algorithm-option ${algorithm === option.id ? 'chosen' : ''}`} aria-pressed={algorithm === option.id} onClick={() => setAlgorithm(option.id)}>{option.name}</button>)}</div><p className="algorithm-description">{ALGORITHMS.find(option => option.id === algorithm)?.description}</p></div>
+          </section>
+          <div className="section-heading"><div><span className="eyebrow dark">ПОДОБРАНО АЛГОРИТМОМ</span><h2>Твоя подборка · {ALGORITHMS.find(option => option.id === algorithm)?.name}</h2><p>Открой курс и отметь интерес, чтобы повлиять на следующие рекомендации.</p></div><span className="count-pill">{recommendationsFull.length} курсов</span></div>
+          <div className="compare-toggle"><button type="button" className="outline-button" aria-expanded={showComparison} aria-controls="model-comparison" onClick={() => setShowComparison(open => !open)}><Icon name="sparkles" size={17}/>{showComparison ? 'Скрыть сравнение' : 'Сравнить три алгоритма'}</button></div>
+          {showComparison && <section className="model-comparison" id="model-comparison" aria-label="Сравнение рекомендаций разных алгоритмов"><div className="comparison-intro"><div><span className="eyebrow dark">РЕАЛЬНЫЕ ОТВЕТЫ API</span><h3>Сравнение подборок</h3></div><p>Здесь сравниваются списки курсов для одного профиля. Это не A/B-тест и не Precision@10 / NDCG@10 — для оценки качества нужны отдельные ML-эксперименты.</p></div>
+          {comparisonLoading && <p role="status" className="comparison-loading"><span className="spinner"/> Запрашиваем рекомендации трёх моделей...</p>}
+          {comparisonData && <div className="comparison-grid">{ALGORITHMS.map(option => {const result = comparisonData[option.id]; const baseline = comparisonData.content; return <div className="comparison-card" key={option.id}><div className="comparison-card-heading"><strong>{option.name}</strong><span>{result?.state === 'ready' ? `${result.items.length} курсов` : 'Недоступно'}</span></div>{result?.state === 'error' ? <p className="comparison-unavailable">{result.status === 409 ? 'Недостаточно совместной истории оценок пользователей для этой модели.' : result.message}</p> : result?.items.length ? <><ol className="comparison-list">{result.items.slice(0, 5).map(item => <li key={item.course_id}><button type="button" onClick={() => navigate('course', item.course_id)}>{item.title}</button></li>)}</ol>{baseline?.state === 'ready' && option.id !== 'content' && <p className="comparison-overlap">Общих с контентной выдачей: {commonCourseCount(baseline.items, result.items)}</p>}</> : <p className="comparison-unavailable">Рекомендаций пока нет.</p>}</div>;})}</div>}
+          </section>}
         </>}
 
         {route.page === 'course' && <>{coursesLoading ? <div className="notice">Загружаем данные курса...</div> : coursesError ? <div className="notice error">{coursesError}</div> : <CourseDetail course={selectedCourse} userId={activeUserId} onBack={() => navigate(backPage)} onSave={onSave} status={courseStatus}/>}</>}
 
         {(isCatalog || isRec) && <>
           {waiting && <div className="notice loading" role="status"><span className="spinner"/> Загружаем {isCatalog ? 'каталог курсов' : 'персональные рекомендации'}...</div>}
-          {!waiting && error && <div className="notice error" role="alert"><strong>Не удалось загрузить данные</strong><p>{error}</p><p>Проверь, что Backend запущен и доступен по адресу {apiBase}.</p><button className="outline-button" onClick={() => isCatalog ? setRefreshVersion(v => v + 1) : setRecommendVersion(v => v + 1)}>Повторить запрос</button></div>}
+          {!waiting && error && <div className="notice error" role="alert"><strong>{isRec && recommendationsErrorStatus === 409 ? 'Для этого алгоритма пока недостаточно данных' : 'Не удалось загрузить данные'}</strong><p>{error}</p>{isRec && recommendationsErrorStatus === 409 ? <><p>SVD и гибридной модели нужны взаимодействия нескольких пользователей с общими курсами. Можно отмечать курсы под разными тестовыми профилями или выбрать контентную модель.</p><button className="outline-button" onClick={() => setAlgorithm('content')}>Показать контентные рекомендации</button></> : <><p>Проверь, что Backend запущен и доступен по адресу {apiBase}.</p><button className="outline-button" onClick={() => isCatalog ? setRefreshVersion(v => v + 1) : setRecommendVersion(v => v + 1)}>Повторить запрос</button></>}</div>}
           {!waiting && !error && isCatalog && filtered.length === 0 && <EmptyState title="Курсы не найдены" description="Попробуй убрать часть фильтров или изменить поисковый запрос." onReset={clearFilters}/>}
           {!waiting && !error && isRec && recommendationsFull.length === 0 && <EmptyState title="Пока нет рекомендаций" description="Для этого профиля сервер вернул пустой список. Попробуй обновить подборку." onReset={() => setRecommendVersion(v => v + 1)} actionLabel="Обновить"/>}
           {!waiting && !error && <section className="course-grid">{(isCatalog ? pageItems : recommendationsFull).map((course) => <CourseCard key={course.course_id} course={course} onOpen={(id) => navigate('course', id)} isRecommended={isRec}/>)}</section>}

@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
 async function request(path, { method = 'GET', body, signal } = {}) {
   let response;
@@ -23,7 +23,9 @@ async function request(path, { method = 'GET', body, signal } = {}) {
 
   if (!response.ok) {
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`;
-    throw new Error(`Не удалось выполнить запрос: ${detail}`);
+    const error = new Error(`Не удалось выполнить запрос: ${detail}`);
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -34,8 +36,21 @@ export async function getCourses(signal) {
   return data;
 }
 
-export async function getRecommendations(userId, signal) {
-  const data = await request(`/recommendations?user_id=${encodeURIComponent(userId)}`, { signal });
+export const ALGORITHMS = [
+  { id: 'content', name: 'По содержанию', description: 'Анализ описаний курсов и твоих интересов. Доступен и новым пользователям.' },
+  { id: 'svd', name: 'SVD', description: 'Находит закономерности в действиях разных пользователей. Требует общей истории интересов.' },
+  { id: 'hybrid', name: 'Гибридный', description: 'Совмещает признаки курсов и коллаборативную модель. Требует истории для SVD.' },
+];
+
+export function recommendationsPath(userId, algorithm = 'content') {
+  if (!ALGORITHMS.some(item => item.id === algorithm)) {
+    throw new Error('Неизвестный алгоритм рекомендаций.');
+  }
+  return `/recommendations?${new URLSearchParams({ user_id: String(userId), algorithm }).toString()}`;
+}
+
+export async function getRecommendations(userId, signal, algorithm = 'content') {
+  const data = await request(recommendationsPath(userId, algorithm), { signal });
   if (!Array.isArray(data)) throw new Error('Неверный формат /recommendations: ожидался массив.');
   return data;
 }
