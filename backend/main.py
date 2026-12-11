@@ -1,12 +1,12 @@
-
 import os
+import secrets
 import sqlite3
 import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -26,19 +26,58 @@ if str(PROJECT_ROOT) not in sys.path:
 from ml.main import CourseRecommender, SVDCollaborative
 
 
+# Настройки окружения и публичного доступа
+APP_ENV = os.getenv("APP_ENV", "local").strip().lower()
+
+if APP_ENV not in {"local", "production"}:
+    raise RuntimeError("APP_ENV должен быть local или production")
+
+API_WRITE_TOKEN = os.getenv("API_WRITE_TOKEN", "")
+
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+]
+
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
+if not CORS_ORIGINS and APP_ENV == "local":
+    CORS_ORIGINS = DEFAULT_CORS_ORIGINS
+
+if "*" in CORS_ORIGINS:
+    raise RuntimeError("CORS_ORIGINS: wildcard не разрешён")
+
 app = FastAPI(title="EduMath API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST"],
     allow_headers=["*"]
 )
+
+
+# В production записывать данные может только доверенный серверный прокси.
+# При отсутствии токена запись запрещена.
+def require_write_access(
+    token: str | None = Header(default=None, alias="X-Edumath-Write-Token")
+):
+    if APP_ENV == "local":
+        return
+
+    if not API_WRITE_TOKEN or not token or not secrets.compare_digest(
+        token.encode("utf-8"), API_WRITE_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Запись доступна только авторизованным участникам демонстрации"
+        )
 
 
 class Interaction(BaseModel):
@@ -286,7 +325,7 @@ def get_recommendations(
     return recommendations
 
 
-@app.post("/interactions")
+@app.post("/interactions", dependencies=[Depends(require_write_access)])
 def save_interaction(interaction: Interaction):
     with sqlite3.connect(DB_PATH) as conn:
         course = conn.execute(
