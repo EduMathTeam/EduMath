@@ -5,9 +5,12 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DB_PATH: /app/storage/db.sqlite3
+      APP_ENV: "${APP_ENV:-local}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      API_WRITE_TOKEN: "${API_WRITE_TOKEN:-}"
     volumes:
       - sqlite_data:/app/storage
     command: >
@@ -23,8 +26,10 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://127.0.0.1:8000}"
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
     depends_on:
       backend:
         condition: service_healthy
