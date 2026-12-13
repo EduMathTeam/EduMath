@@ -48,12 +48,6 @@ def _minmax(scores: np.ndarray) -> np.ndarray:
         return np.zeros_like(scores)
     return (scores - lo) / (hi - lo)
 
-def recommend_svd(self, user_id, top_k=10, history=None):
-    """Публичный метод для рекомендаций только по SVD (если CF обучен)."""
-    if self._cf is None or not self._cf.is_fitted():
-        raise RuntimeError("SVD не обучен. Вызовите fit_cf() с непустыми interactions.")
-    return recommend_with_svd(self, self._cf, user_id, top_k, history)
-
 class SVDCollaborative:
     """Простейшая коллаборативная фильтрация через усечённое SVD."""
 
